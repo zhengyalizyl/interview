@@ -42,3 +42,27 @@ async def main():
 1. float的问题:浮点数采用二进制近似表示，0.1等十进制小数无法精确表示，多次加减和汇总可能产生误差，不适合金额类数据
 2. 准确方案: 用Decimal解析文本金额，校验为非负且最多两位小数，再统一转换为整数分int(Decimal(text)*100)进行存储和汇总，展示时再换算回元
 3. 校验与统计分离：格式校验只判断数据是否有效；只有completed状态的有效订单才计入销售额，无效记录保留原因与原始内容，便于人工核查
+
+# Python的类型注解会在运行时强制校验数据类型吗？mypy这类静态检查工具解决了什么问题，它与Ruff的职责有什么区别?
+1. 类型注解的本质: 注解是函数签名与数据结构的契约声明，帮助调用方、编辑器和检查工具理解接口，但运行时不会据此拒绝或转换输入，例如向声明为int的参数传入字符串，代码仍会照常执行；注解也不会自动解析JSON
+2. mypy的价值：在不运行代码的前提下分析参数、返回值、容器元素与optional分之的类型关系，--strict模式要求接口注解完整，能在执行前发现arg-type、return-valuer、typeddict-item等错误
+3. 与Ruff的分工：Ruff check负责未使用导入、语法问题与常见代码错误(如F401)，Ruff format负责缩进、空格与换行等格式;mypy证明类型关系，Ruff保证代码风格与基础正确性，三者配置统一放在pyproject.toml,不能互相替代
+
+
+# Pydantic的默认解析模式与严格模式有什么区别?字段级strict与模型级strict分别适用于什么场景?
+1. 默认解析模式: 会对部分输入做宽容转换，例如字符串形式的数字"2"可解析为int、字符串日期可解析为date;但并非任意内容都能转换，Field上的gt、pattern等约束仍然生效；bool虽然是int的子类，严格整数校验仍会拒绝布尔值
+2. 字段级strict:在Field(strict=True)上单独开启，只要求该字段类型精确，适合“数量必须是真实整数、但日期仍允许字符串解析”这类混合需求，避免为单个字段开启整个模型的严格模式
+3. 模型级与调用级strict: ConfigDict(strict=True)对全部字段生效，调用model_validate时传入strict=True 可在单词调用中覆盖配置
+4. 区别输入来源： 对python字典启用严格模式时，日期必须传入真正的date对象，传字符串会报date_type;而JSON没有原生日期类型，严格模式下通过model_validate_json输入的日期字符串仍然合法
+
+# field_validator的model="before"与"after"有什么区别?跨字段校验如何实现？为什么正式校验规则不建议使用assert?
+1. before校验器:面对原始输入，需要自行处理类型分支，适合先做strip等清洗，让后续Fiel约束基于清洗后的值判断，例如姓名先去空白再校验min_length
+2. after校验器:面对已经完成类型解析的值，适合语义规范化（如优惠码去空白并转大写），字段校验器必须返回处理后的值 
+3. 跨字段校验:使用model_validator（mode="after"）校验开始日期早于结束日期等对象级规则并返回selft;其错误位置loc为空元组，表示整个对象，而字段级错误带字段路径，嵌套模型的错误路径会定位到具体层级（如items、0、quantity）
+4. 不用assert的原因：assert可能在优化模式下被整体移除，不适合承载正式数据规则，校验失败应抛出valueError；多个字段的错误会被ValidationError一次性收集，应通过errors()读取位置、错误码与消息，而不是把str(error)当作稳定的机器协议
+
+# 对依赖课程目录、存储与通知的报名业务，如何设计测试来保证“业务被拒绝时不会保存订单”?fixture、MOCK与monkeypatch在其中分别起什么作用?
+1. 先让依赖可替换：通过依赖注入课程目录、订单存储、订单号生成器作为显式依赖传入服务，存储用Protocal定义接口，测试中使用内存实现或手写Fake，便于直接断言保存次数与内容；服务内部先完成课程存在性、剩余名额等全部检查，最后才执行store.save这一副作用
+2. fixture的作用:在conftest中集中构造每个用例独立的store与service,yield支持setup/teardown，保证用例间状态互不污染；parametrize用来覆盖阈值与边界，例如名额正好等于上限、超出上限、字符串数量与布尔值等非法输入
+3. MOCK与monkeyPatch的作用:通过等外部协作者可以手写Fake记录调用，也可以用Mock配合assert_not_called、assert_called_once_with验证交互行为；monkeypatch.setattr临时替换模块级函数（如目录查询），测试结束后自动还原；tmp_path提供隔离的临时文件目录
+4. 集成测试与回归：从JSON入口走完整链路，分别断言invalid_input与budiness_rejectd响应、同时验证订单列表为空；存储故障等基础设施异常不应被业务层静默吞掉。回归测试在规则迭代后持续验证这些行为，防止旧缺陷重新出现
